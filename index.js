@@ -32,6 +32,7 @@ function pythonBabel(err, results, res)
 	if (err)
 	{
 		console.log(err);
+		res.status(500).send('Babel library lookup failed');
 		return;
 	}
 	if (log)

@@ -140,7 +140,7 @@ def main(input_dict):
     elif input_dict['--fsearch'][0]:
         file = input_dict['--fsearch'][1]
         with open(file, 'r') as f:
-            lines = ''.join([line for line in f.readlines() if line is not'\n'])
+            lines = ''.join([line for line in f.readlines() if line != '\n'])
         search_str = text_prep(lines)
         key_str = search(search_str)
         text1 = '\nPage which includes this text:\n'+ getPage(key_str) +'\n\n@ address '+ key_str +'\n'
@@ -153,7 +153,7 @@ def main(input_dict):
     elif input_dict['--fcheckout'][0]:
         file = input_dict['--fcheckout'][1]
         with open(file, 'r') as f:
-            key_str = ''.join([line for line in f.readlines() if line is not'\n'])[:-1]
+            key_str = ''.join([line for line in f.readlines() if line != '\n'])[:-1]
         text  ='\nTitle: '+getTitle(key_str) + '\n'+getPage(key_str)+'\n'
         print(text)
         filed(input_dict, text)
@@ -208,11 +208,8 @@ def getTitle(address):
     str_36 = int2base(key, 36)
     result = toText(int(str_36, 36))
     if len(result) < 25:
-        #adding pseudorandom chars
-        random.seed(result)
-        digs = 'abcdefghijklmnopqrstuvwxyz, .'
-        while len(result) < 25:
-            result += digs[int(random.random()*len(digs))]
+        # 'a' is digit 0: leading 'a's vanish when encoded as a number, so restore them
+        result = result.rjust(25, 'a')
     elif len(result) > 25:
         result = result[-25:]
     return result
@@ -241,11 +238,8 @@ def getPage(address):
     str_36 = int2base(key, 36)
     result = toText(int(str_36, 36))
     if len(result) < length_of_page:
-        #adding pseudorandom chars
-        random.seed(result)
-        digs = 'abcdefghijklmnopqrstuvwxyz, .'
-        while len(result) < length_of_page:
-            result += digs[int(random.random()*len(digs))]
+        # 'a' is digit 0: leading 'a's vanish when encoded as a number, so restore them
+        result = result.rjust(length_of_page, 'a')
     elif len(result) > length_of_page:
         result = result[-length_of_page:]
     return result

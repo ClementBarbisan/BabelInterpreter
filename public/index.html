@@ -32,7 +32,10 @@
 	} 
     </style>
     <body>
-        <canvas id="canvas" style="display:block"></canvas>
+        <div id="canvasContainer" style="position:relative">
+            <canvas id="canvas" style="display:block"></canvas>
+            <canvas id="dotsCanvas" style="position:absolute; top:0; left:0; pointer-events:none"></canvas>
+        </div>
         <div style="text-align: center;vertical-align: middle;font-size:24px; height:100px">Select a part of text to navigate through Babel library</div>
         <div id="text" style="display:block;justify-content: center;"></div>
         <div style="height: 25px"></div>
@@ -46,6 +49,8 @@
         let pagePrime = "";
         let scene;
         let renderer;
+        let dotsScene;
+        let dotsRenderer;
         let material;
 
         function httpGetAsync(theUrl, callback)
@@ -60,12 +65,30 @@
                 material.dispose();
                 renderer.dispose();
                 scene.dispose();
+                dotsRenderer.dispose();
+                dotsScene.dispose();
 	        }
             xmlHttp.open("GET", theUrl, true);// true for asynchronous
             xmlHttp.setRequestHeader('X-Clacks-Overhead', 'GNU Terry Pratchett');
             xmlHttp.send(null);
         }
         const log = false;
+        const backgroundColor = 0xffffff;
+        // Each line pass keeps (1 - darkness) of what is under it, so overlaps multiply.
+        // A line's darkness grows with how many lines already cross its area, so crowded
+        // spots build up towards black much faster while lone lines stay faint.
+        const lineDarkness = 0.012;    // darkness of a line in an empty area
+        const crowdDarkness = 0.03;    // extra darkness a line gets in the most crowded areas
+        // Crowding is measured relative to the page's average, so it works for sparse and dense pages:
+        // extra = crowdDarkness * (1 - exp(-((crowd / average - 1) / crowdSpread)^2)) above average.
+        const crowdSpread = 1.5;       // how far above average (x average) before reaching ~63% of crowdDarkness
+        const crowdCell = 16;          // crowd grid cell size in world units (2 units = 1px)
+        let crowdGrid = null;
+        let crowdTotal = 0;
+        let crowdFilled = 0;
+        let crowdCols = 0;
+        let crowdRows = 0;
+        const dotRadius = 3;           // dot size in world units (2 units = 1px)
         const iterations = 2;
         const widthCanvas = window.innerWidth / 1.1;
         const heightCanvas = widthCanvas * (9 / 16);
@@ -92,12 +115,12 @@
             oldPosition[0] = mod(oldPosition[0]);
             oldPosition[1] = mod(oldPosition[1]);
             const randomNb = [(rand([i, length]) - 0.5) * 5, (rand([length, i]) - 0.5) * 5];
-            const sphere = new THREE.SphereBufferGeometry(6);
+            const sphere = new THREE.SphereBufferGeometry(dotRadius);
             const sphereMesh = new THREE.Mesh(sphere, new THREE.MeshLambertMaterial({color: 0x050505}));
             sphereMesh.position.x = oldPosition[0][0] * 2;
             sphereMesh.position.y = (oldPosition[0][1] - widthCanvas / 2) + oldPosition[0][1];
             sphereMesh.position.z = 0;
-            scene.add(sphereMesh);
+            dotsScene.add(sphereMesh);
             i = 0;
             let split = 1;
             const initPos = oldPosition[0];
@@ -273,10 +296,55 @@
             const points = curve.getPoints(vertices.length);
             const buffer = new THREE.BufferGeometry();
             const geometry = buffer.setFromPoints(points);
+            // Shade each vertex by how crowded its area already is, then add this line to the grid.
+            const colors = new Float32Array(points.length * 3);
+            for (let p = 0; p < points.length; p++) {
+                const average = crowdFilled > 0 ? crowdTotal / crowdFilled : 1;
+                const above = Math.max(crowdAt(points[p]) / average - 1, 0) / crowdSpread;
+                const darkness = lineDarkness + crowdDarkness * (1 - Math.exp(-above * above));
+                colors[p * 3] = colors[p * 3 + 1] = colors[p * 3 + 2] = darkness;
+            }
+            geometry.addAttribute('color', new THREE.BufferAttribute(colors, 3));
+            addToCrowd(points);
             const object = new THREE.Line(geometry, material);
             scene.add(object);
 	    buffer.dispose();
 	    renderer.render(scene, camera);
+	    dotsRenderer.render(dotsScene, camera);
+        }
+        function crowdIndex(x, y) {
+            const col = Math.floor((x + widthCanvas) / crowdCell);
+            const row = Math.floor((y + heightCanvas) / crowdCell);
+            if (col < 0 || row < 0 || col >= crowdCols || row >= crowdRows)
+                return -1;
+            return row * crowdCols + col;
+        }
+        // Bilinear lookup between cell centres so darkness changes smoothly, without grid blocks.
+        function crowdAt(point) {
+            const gx = (point.x + widthCanvas) / crowdCell - 0.5;
+            const gy = (point.y + heightCanvas) / crowdCell - 0.5;
+            const c0 = Math.floor(gx), r0 = Math.floor(gy);
+            const fx = gx - c0, fy = gy - r0;
+            const cell = (c, r) => (c < 0 || r < 0 || c >= crowdCols || r >= crowdRows) ? 0 : crowdGrid[r * crowdCols + c];
+            return (cell(c0, r0) * (1 - fx) + cell(c0 + 1, r0) * fx) * (1 - fy)
+                 + (cell(c0, r0 + 1) * (1 - fx) + cell(c0 + 1, r0 + 1) * fx) * fy;
+        }
+        // Walk each segment in cell-sized steps so long segments count in every cell they cross.
+        function addToCrowd(points) {
+            for (let p = 1; p < points.length; p++) {
+                const a = points[p - 1], b = points[p];
+                const steps = Math.max(1, Math.ceil(a.distanceTo(b) / crowdCell));
+                for (let k = 0; k < steps; k++) {
+                    const t = k / steps;
+                    const index = crowdIndex(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+                    if (index >= 0) {
+                        if (crowdGrid[index] === 0)
+                            crowdFilled++;
+                        crowdGrid[index]++;
+                        crowdTotal++;
+                    }
+                }
+            }
         }
         function renderScene() {
 		l.next();
@@ -332,19 +400,46 @@
                 preserveDrawingBuffer: true,
                 premultipliedAlpha: false
             });
+                // dst = dst * (1 - vertexColor): the vertex colour holds each point's darkness.
             material = new THREE.LineBasicMaterial({
-                color: 0x0f0f0f,
+                color: 0xffffff,
+                vertexColors: THREE.VertexColors,
                 transparent: true,
-                opacity: 0.4,
-                blending: THREE.SubtractiveBlending
+                depthTest: false,
+                depthWrite: false,
+                blending: THREE.CustomBlending,
+                blendEquation: THREE.AddEquation,
+                blendSrc: THREE.ZeroFactor,
+                blendDst: THREE.OneMinusSrcColorFactor
             });
+            crowdCols = Math.ceil(widthCanvas * 2 / crowdCell);
+            crowdRows = Math.ceil(heightCanvas * 2 / crowdCell);
+            crowdGrid = new Float32Array(crowdCols * crowdRows);
+            crowdTotal = 0;
+            crowdFilled = 0;
             const near = 0.01;
             const far = 10000;
             camera = new THREE.OrthographicCamera( -widthCanvas, widthCanvas, -heightCanvas, heightCanvas, near, far);
             camera.position.set(0, 0, 1);
             scene = new THREE.Scene();
-            scene.background = new THREE.Color(0xf0f0f0);
+            scene.background = new THREE.Color(backgroundColor);
             renderer.setSize(widthCanvas, heightCanvas);
+
+            // Dots live on their own transparent canvas stacked on top.
+            const dotsCanvas = document.querySelector('#dotsCanvas');
+            dotsRenderer = new THREE.WebGLRenderer({
+                canvas: dotsCanvas,
+                antialias: true,
+                alpha: true,
+                preserveDrawingBuffer: true
+            });
+            dotsRenderer.setClearColor(0x000000, 0);
+            dotsRenderer.setSize(widthCanvas, heightCanvas);
+            dotsScene = new THREE.Scene();
+
+            const container = document.querySelector('#canvasContainer');
+            container.style.width = widthCanvas + "px";
+            container.style.height = heightCanvas + "px";
             l = parallelSplit(pagePrime, scene);
             renderScene();
         }
